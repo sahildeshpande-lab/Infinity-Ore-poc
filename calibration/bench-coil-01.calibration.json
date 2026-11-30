@@ -1,0 +1,9 @@
+{
+ "measured_current_gain": 1.0,
+ "measured_field_gain": 1.0,
+ "measured_sensor_gain": 1.0,
+ "measured_phase_offset_rad": 0.0,
+ "calibrated_at": "uncalibrated",
+ "status": "simulated",
+ "notes": "Placeholder; replace with bench measurements."
+}

@@ -1,0 +1,21 @@
+[project]
+name = "infinity"
+version = "0.2.0"
+description = "Infinity physical AI engine: pattern logic -> EM drive -> EM oscillation -> orb state"
+requires-python = ">=3.10"
+dependencies = [
+ "numpy>=1.24",
+ "scipy>=1.10",
+ "pint>=0.22",
+ "pytest>=7.4",
+ "streamlit>=1.30",
+ "matplotlib>=3.7",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["infinity*"]

@@ -1,0 +1,18 @@
+{
+ "name": "bench-coil-01",
+ "kind": "coil",
+ "freq_min_hz": 20.0,
+ "freq_max_hz": 20000.0,
+ "regime": "RESONANT",
+ "resonance_hz": [120.0, 480.0],
+ "anti_resonance_hz": [900.0],
+ "max_current_a": 2.0,
+ "max_field_t": 0.05,
+ "max_temp_c": 60.0,
+ "max_amp": 0.8,
+ "max_duty": 1.0,
+ "max_duration_ms": 1000.0,
+ "drive_gain_v_per_a": 1.0,
+ "phase_offset_rad": 0.0,
+ "notes": "Placeholder values; replace after bench calibration."
+}
