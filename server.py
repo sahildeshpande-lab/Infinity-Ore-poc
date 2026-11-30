@@ -49,7 +49,7 @@ security_scheme = HTTPBearer(auto_error=False)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
+    # init_db()  # Disabled: DB persistence commented out for now
     yield
 
 
@@ -260,7 +260,7 @@ def health_check() -> APIResponse:
 # 1. Authentication & User Context
 # --------------------------------------------------------------------------
 @app.post("/login", tags=["1. Authentication & User Context"], response_model=APIResponse)
-def login(credentials: LoginRequest, db: Session = Depends(get_db)) -> JSONResponse:
+def login(credentials: LoginRequest) -> JSONResponse:
     """Authenticate user with email and password.
 
     Issues an access-token (1-day expiry) and refresh-token (never expires).
@@ -269,19 +269,20 @@ def login(credentials: LoginRequest, db: Session = Depends(get_db)) -> JSONRespo
         access_tok, jti, access_exp = create_access_token(credentials.email, role="admin")
         refresh_tok, refresh_exp = create_refresh_token(credentials.email, role="admin")
 
-        user = db.query(User).filter(User.email == STATIC_EMAIL).first()
-        if user:
-            refresh_hash = hashlib.sha256(refresh_tok.encode("utf-8")).hexdigest()
-            session_rec = AuthSession(
-                user_id=user.user_id,
-                access_token_jti=jti,
-                access_token_expires_at=access_exp,
-                refresh_token_hash=refresh_hash,
-                refresh_token_expires_at=refresh_exp,
-                is_revoked=False,
-            )
-            db.add(session_rec)
-            db.commit()
+        # DB session persistence commented out for now
+        # user = db.query(User).filter(User.email == STATIC_EMAIL).first()
+        # if user:
+        #     refresh_hash = hashlib.sha256(refresh_tok.encode("utf-8")).hexdigest()
+        #     session_rec = AuthSession(
+        #         user_id=user.user_id,
+        #         access_token_jti=jti,
+        #         access_token_expires_at=access_exp,
+        #         refresh_token_hash=refresh_hash,
+        #         refresh_token_expires_at=refresh_exp,
+        #         is_revoked=False,
+        #     )
+        #     db.add(session_rec)
+        #     db.commit()
 
         return JSONResponse(
             status_code=status.HTTP_200_OK,
@@ -356,15 +357,15 @@ def get_me(current_user: dict[str, Any] = Depends(get_current_user)) -> JSONResp
 @app.post("/logout", tags=["1. Authentication & User Context"], response_model=APIResponse)
 def logout(
     current_user: dict[str, Any] = Depends(get_current_user),
-    db: Session = Depends(get_db),
 ) -> JSONResponse:
     """Log out current user and revoke active session. Requires Bearer access token."""
-    jti = current_user.get("jti")
-    if jti:
-        session_rec = db.query(AuthSession).filter(AuthSession.access_token_jti == jti).first()
-        if session_rec:
-            session_rec.is_revoked = True
-            db.commit()
+    # DB session revocation commented out for now
+    # jti = current_user.get("jti")
+    # if jti:
+    #     session_rec = db.query(AuthSession).filter(AuthSession.access_token_jti == jti).first()
+    #     if session_rec:
+    #         session_rec.is_revoked = True
+    #         db.commit()
 
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -413,47 +414,46 @@ def get_generators() -> JSONResponse:
 @app.post("/api/v1/runs/generate", tags=["2. Signal Generation & Runs"], response_model=APIResponse)
 def generate_signal_run(
     req: GenerateRunRequest,
-    db: Session = Depends(get_db),
     current_user: dict[str, Any] | None = Depends(get_optional_user),
 ) -> JSONResponse:
-    """Save pattern, generate digital samples, store Parquet file, and return graph data."""
-    user_email = current_user.get("email", STATIC_EMAIL) if current_user else STATIC_EMAIL
-    user = db.query(User).filter(User.email == user_email).first()
-    if not user:
-        init_db()
-        user = db.query(User).filter(User.email == STATIC_EMAIL).first()
+    """Generate digital samples and return graph data (DB commit and Parquet save commented out)."""
+    # user_email = current_user.get("email", STATIC_EMAIL) if current_user else STATIC_EMAIL
+    # user = db.query(User).filter(User.email == user_email).first()
+    # if not user:
+    #     init_db()
+    #     user = db.query(User).filter(User.email == STATIC_EMAIL).first()
 
-    # 1. Save Pattern in PATTERNS table
+    # 1. Pattern ID (DB insert commented out)
     pattern_uuid = uuid.uuid4()
-    pattern_rec = PatternRecord(
-        pattern_id=pattern_uuid,
-        user_id=user.user_id,
-        pattern_name=req.pattern_name,
-        waveform_type=req.waveform,
-        freq_hz=req.freq_hz,
-        amp=req.amp,
-        duration_ms=req.duration_ms,
-        phase_rad=req.phase_rad,
-        sample_rate=req.sample_rate,
-        label=req.label,
-    )
-    db.add(pattern_rec)
-    db.flush()
+    # pattern_rec = PatternRecord(
+    #     pattern_id=pattern_uuid,
+    #     user_id=user.user_id,
+    #     pattern_name=req.pattern_name,
+    #     waveform_type=req.waveform,
+    #     freq_hz=req.freq_hz,
+    #     amp=req.amp,
+    #     duration_ms=req.duration_ms,
+    #     phase_rad=req.phase_rad,
+    #     sample_rate=req.sample_rate,
+    #     label=req.label,
+    # )
+    # db.add(pattern_rec)
+    # db.flush()
 
-    # 2. Create initial RunRecord
+    # 2. Run ID (DB insert/commit commented out)
     run_uuid = uuid.uuid4()
     executed_at = datetime.now(timezone.utc)
-    run_rec = RunRecord(
-        run_id=run_uuid,
-        pattern_id=pattern_uuid,
-        sample_rate=req.sample_rate,
-        execution_status="RUNNING",
-        executed_at=executed_at,
-    )
-    db.add(run_rec)
-    db.commit()
+    # run_rec = RunRecord(
+    #     run_id=run_uuid,
+    #     pattern_id=pattern_uuid,
+    #     sample_rate=req.sample_rate,
+    #     execution_status="RUNNING",
+    #     executed_at=executed_at,
+    # )
+    # db.add(run_rec)
+    # db.commit()
 
-    # 3. Generate Signal & Store Parquet File
+    # 3. Generate Signal
     try:
         osc = OscillationParams(
             freq_hz=req.freq_hz,
@@ -473,37 +473,38 @@ def generate_signal_run(
         # Calculate exact time axis determined by sample rate: t[i] = i / sr * 1000 ms
         time_ms_arr = (np.arange(sample_count, dtype=np.float64) / float(req.sample_rate)) * 1000.0
 
-        # Store Parquet file
-        PARQUET_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-        parquet_path = PARQUET_STORAGE_DIR / f"{run_uuid}.parquet"
-        table = pa.Table.from_arrays(
-            [
-                pa.array(time_ms_arr, type=pa.float32()),
-                pa.array(samples, type=pa.float32()),
-            ],
-            names=["time_ms", "amplitude"],
-        )
-        pq.write_table(table, str(parquet_path), compression="snappy")
-        file_size_bytes = parquet_path.stat().st_size
+        # Store Parquet file (commented out for now)
+        # PARQUET_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+        # parquet_path = PARQUET_STORAGE_DIR / f"{run_uuid}.parquet"
+        # table = pa.Table.from_arrays(
+        #     [
+        #         pa.array(time_ms_arr, type=pa.float32()),
+        #         pa.array(samples, type=pa.float32()),
+        #     ],
+        #     names=["time_ms", "amplitude"],
+        # )
+        # pq.write_table(table, str(parquet_path), compression="snappy")
+        # file_size_bytes = parquet_path.stat().st_size
+        file_size_bytes = 0
 
-        # Persist storage metadata & complete run
+        # Persist storage metadata & complete run (DB commit commented out)
         completed_at = datetime.now(timezone.utc)
-        run_rec.sample_count = sample_count
-        run_rec.execution_status = "COMPLETED"
-        run_rec.completed_at = completed_at
+        # run_rec.sample_count = sample_count
+        # run_rec.execution_status = "COMPLETED"
+        # run_rec.completed_at = completed_at
+        #
+        # storage_rec = DigitalSamplesStorage(
+        #     run_id=run_uuid,
+        #     storage_backend=STORAGE_BACKEND,
+        #     file_path_uri=parquet_path.as_posix(),
+        #     file_size_bytes=file_size_bytes,
+        #     compression_codec="snappy",
+        #     total_sample_points=sample_count,
+        # )
+        # db.add(storage_rec)
+        # db.commit()
 
-        storage_rec = DigitalSamplesStorage(
-            run_id=run_uuid,
-            storage_backend=STORAGE_BACKEND,
-            file_path_uri=parquet_path.as_posix(),
-            file_size_bytes=file_size_bytes,
-            compression_codec="snappy",
-            total_sample_points=sample_count,
-        )
-        db.add(storage_rec)
-        db.commit()
-
-        # Build waveform preview points (up to 200 evenly spaced actual calculated samples)
+        # Build waveform preview points (up to 500 evenly spaced actual calculated samples)
         max_preview = 500
         if sample_count <= max_preview:
             indices = np.arange(sample_count)
@@ -561,22 +562,22 @@ def generate_signal_run(
                     "file": {
                         "format": "parquet",
                         "storage_backend": STORAGE_BACKEND,
-                        "saved": True,
+                        "saved": False,
                         "file_size_bytes": file_size_bytes,
                     },
                 },
             },
         )
     except Exception as exc:
-        run_rec.execution_status = "FAILED"
-        run_rec.error_message = str(exc)
-        run_rec.completed_at = datetime.now(timezone.utc)
-        db.commit()
+        # run_rec.execution_status = "FAILED"
+        # run_rec.error_message = str(exc)
+        # run_rec.completed_at = datetime.now(timezone.utc)
+        # db.commit()
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={
                 "status": False,
                 "message": f"Signal generation failed: {exc}",
-                "data": None, 
+                "data": None,
             },
         )
