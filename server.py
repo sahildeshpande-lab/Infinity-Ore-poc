@@ -4,6 +4,9 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import shutil
+import subprocess
+import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -14,13 +17,15 @@ import jwt
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+import soundfile as sf
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator, model_validator
+from scipy.fft import rfft, rfftfreq
 from sqlalchemy.orm import Session
 
 from db.models import AuthSession, DigitalSamplesStorage, PatternRecord, RunRecord, User
@@ -580,4 +585,96 @@ def generate_signal_run(
                 "message": f"Signal generation failed: {exc}",
                 "data": None,
             },
+        )
+
+
+# --------------------------------------------------------------------------
+# 3. Audio Upload & FFT Analysis API
+# --------------------------------------------------------------------------
+SAMPLE_RATE = 16000
+DURATION = 5
+
+
+def analyze_audio(audio: np.ndarray, sample_rate: int) -> dict[str, Any]:
+    peak_amplitude = float(np.max(np.abs(audio)))
+    rms = float(np.sqrt(np.mean(audio ** 2)))
+
+    fft_values = np.abs(rfft(audio))
+    frequencies = rfftfreq(len(audio), 1 / sample_rate)
+
+    dominant_index = int(np.argmax(fft_values))
+    dominant_frequency = float(frequencies[dominant_index])
+
+    return {
+        "peak_amplitude": peak_amplitude,
+        "rms": rms,
+        "dominant_frequency": dominant_frequency,
+        "samples": audio.tolist(),
+        "sample_rate": sample_rate,
+        "total_samples": len(audio),
+        "duration": len(audio) / sample_rate,
+    }
+
+
+
+@app.post("/api/audio/analyze", tags=["3. Audio Analysis"])
+def analyze_uploaded_audio(file: UploadFile = File(...)):
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_path = os.path.join(temp_dir, "input_audio")
+            output_path = os.path.join(temp_dir, "output.wav")
+
+            with open(input_path, "wb") as audio_file:
+                audio_file.write(file.file.read())
+
+            ffmpeg_exe = shutil.which("ffmpeg")
+            if not ffmpeg_exe:
+                import imageio_ffmpeg
+                ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+
+            result = subprocess.run(
+                [
+                    ffmpeg_exe,
+                    "-y",
+                    "-i", input_path,
+                    "-ar", str(SAMPLE_RATE),
+                    "-ac", "1",
+                    "-c:a", "pcm_s16le",
+                    output_path,
+                ],
+                capture_output=True,
+                text=True,
+            )
+
+            if result.returncode != 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Unable to decode uploaded audio",
+                )
+
+            audio, sample_rate = sf.read(
+                output_path,
+                dtype="float32",
+            )
+
+            if audio.size == 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Uploaded audio is empty",
+                )
+
+            analysis = analyze_audio(audio, sample_rate)
+
+            return {
+                "success": True,
+                "message": "Audio analyzed successfully",
+                "data": analysis,
+            }
+
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=str(error),
         )
