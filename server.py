@@ -90,14 +90,32 @@ class GenerateRunRequest(BaseModel):
     duration_ms: float = Field(..., gt=0)
     phase_rad: Optional[float] = 0.0
     sample_rate: int = Field(..., gt=0)
-    label: Optional[Literal["valid", "deviating", "bad_scenario", "edge_case"]]=None
+    label: Optional[Literal["valid", "deviating", "bad_scenario", "edge_case"]] = None
 
     @field_validator("phase_rad")
     @classmethod
-    def check_finite_phase(cls, v: float) -> float:
+    def check_finite_phase(cls, v: float | None) -> float:
+        if v is None:
+            return 0.0
         if not math.isfinite(v):
             raise ValueError("phase_rad must be a valid finite number")
         return v
+
+
+class GenerateRunsBatchRequest(BaseModel):
+    patterns: list[GenerateRunRequest] = Field(..., min_length=1)
+
+
+class MatchPatternRequest(BaseModel):
+    audio_pattern_id: str = Field(..., description="pattern_id returned by POST /api/audio/analyze")
+    run_id: str = Field(..., description="run_id returned by POST /api/v1/runs/generate")
+    tol_hz: float = Field(default=10.0, gt=0, description="Frequency matching tolerance in Hz")
+
+
+# In-memory stores (while DB persistence is disabled)
+GENERATED_RUNS_STORE: dict[str, list[dict[str, Any]]] = {}
+GENERATED_PATTERNS_STORE: dict[str, dict[str, Any]] = {}
+ANALYZED_AUDIO_STORE: dict[str, dict[str, Any]] = {}
 
 
 # --------------------------------------------------------------------------
@@ -289,6 +307,7 @@ def login(credentials: LoginRequest) -> JSONResponse:
         #     db.add(session_rec)
         #     db.commit()
 
+
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content={
@@ -322,6 +341,7 @@ def refresh_token(payload: RefreshTokenRequest) -> JSONResponse:
         role = decoded.get("role", "admin")
         new_access_tok, _, _ = create_access_token(email, role=role)
 
+
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content={
@@ -333,6 +353,7 @@ def refresh_token(payload: RefreshTokenRequest) -> JSONResponse:
             },
         )
     except HTTPException as e:
+
         return JSONResponse(
             status_code=e.status_code,
             content={
@@ -418,142 +439,81 @@ def get_generators() -> JSONResponse:
 
 @app.post("/api/v1/runs/generate", tags=["2. Signal Generation & Runs"], response_model=APIResponse)
 def generate_signal_run(
-    req: GenerateRunRequest,
+    req: GenerateRunsBatchRequest,
     current_user: dict[str, Any] | None = Depends(get_optional_user),
 ) -> JSONResponse:
-    """Generate digital samples and return graph data (DB commit and Parquet save commented out)."""
-    # user_email = current_user.get("email", STATIC_EMAIL) if current_user else STATIC_EMAIL
-    # user = db.query(User).filter(User.email == user_email).first()
-    # if not user:
-    #     init_db()
-    #     user = db.query(User).filter(User.email == STATIC_EMAIL).first()
-
-    # 1. Pattern ID (DB insert commented out)
-    pattern_uuid = uuid.uuid4()
-    # pattern_rec = PatternRecord(
-    #     pattern_id=pattern_uuid,
-    #     user_id=user.user_id,
-    #     pattern_name=req.pattern_name,
-    #     waveform_type=req.waveform,
-    #     freq_hz=req.freq_hz,
-    #     amp=req.amp,
-    #     duration_ms=req.duration_ms,
-    #     phase_rad=req.phase_rad,
-    #     sample_rate=req.sample_rate,
-    #     label=req.label,
-    # )
-    # db.add(pattern_rec)
-    # db.flush()
-
-    # 2. Run ID (DB insert/commit commented out)
+    """Generate digital sine-wave samples for multiple patterns and return graph data."""
     run_uuid = uuid.uuid4()
-    executed_at = datetime.now(timezone.utc)
-    # run_rec = RunRecord(
-    #     run_id=run_uuid,
-    #     pattern_id=pattern_uuid,
-    #     sample_rate=req.sample_rate,
-    #     execution_status="RUNNING",
-    #     executed_at=executed_at,
-    # )
-    # db.add(run_rec)
-    # db.commit()
+    results: list[dict[str, Any]] = []
 
-    # 3. Generate Signal
     try:
-        osc = OscillationParams(
-            freq_hz=req.freq_hz,
-            amp=req.amp,
-            phase_rad=req.phase_rad,
-            duration_ms=req.duration_ms,
-            waveform=req.waveform,
-        )
-        env = SafetyEnvelope(max_amp=0.8, max_duration_ms=max(10000.0, req.duration_ms))
-        pkg = assemble(Pattern(str(pattern_uuid), osc), env, label=req.label)
+        for item in req.patterns:
+            pattern_uuid = uuid.uuid4()
+            executed_at = datetime.now(timezone.utc)
+            effective_label = item.label or "valid"
+            effective_phase = item.phase_rad if item.phase_rad is not None else 0.0
 
-        bridge = SignalBridge(env)
-        drive, _ = bridge.package_to_drive(pkg, sr=req.sample_rate)
-        samples = drive.samples
-        sample_count = int(samples.size)
+            osc = OscillationParams(
+                freq_hz=item.freq_hz,
+                amp=item.amp,
+                phase_rad=effective_phase,
+                duration_ms=item.duration_ms,
+                waveform=item.waveform,
+            )
+            env = SafetyEnvelope(max_amp=0.8, max_duration_ms=max(10000.0, item.duration_ms))
+            pkg = assemble(Pattern(str(pattern_uuid), osc), env, label=effective_label)
 
-        # Calculate exact time axis determined by sample rate: t[i] = i / sr * 1000 ms
-        time_ms_arr = (np.arange(sample_count, dtype=np.float64) / float(req.sample_rate)) * 1000.0
+            bridge = SignalBridge(env)
+            drive, _ = bridge.package_to_drive(pkg, sr=item.sample_rate)
+            samples = drive.samples
+            sample_count = int(samples.size)
 
-        # Store Parquet file (commented out for now)
-        # PARQUET_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-        # parquet_path = PARQUET_STORAGE_DIR / f"{run_uuid}.parquet"
-        # table = pa.Table.from_arrays(
-        #     [
-        #         pa.array(time_ms_arr, type=pa.float32()),
-        #         pa.array(samples, type=pa.float32()),
-        #     ],
-        #     names=["time_ms", "amplitude"],
-        # )
-        # pq.write_table(table, str(parquet_path), compression="snappy")
-        # file_size_bytes = parquet_path.stat().st_size
-        file_size_bytes = 0
+            # Calculate exact time axis determined by sample rate: t[i] = i / sr * 1000 ms
+            time_ms_arr = (np.arange(sample_count, dtype=np.float64) / float(item.sample_rate)) * 1000.0
+            file_size_bytes = 0
+            completed_at = datetime.now(timezone.utc)
 
-        # Persist storage metadata & complete run (DB commit commented out)
-        completed_at = datetime.now(timezone.utc)
-        # run_rec.sample_count = sample_count
-        # run_rec.execution_status = "COMPLETED"
-        # run_rec.completed_at = completed_at
-        #
-        # storage_rec = DigitalSamplesStorage(
-        #     run_id=run_uuid,
-        #     storage_backend=STORAGE_BACKEND,
-        #     file_path_uri=parquet_path.as_posix(),
-        #     file_size_bytes=file_size_bytes,
-        #     compression_codec="snappy",
-        #     total_sample_points=sample_count,
-        # )
-        # db.add(storage_rec)
-        # db.commit()
+            # Build waveform preview points (up to 500 evenly spaced actual calculated samples)
+            max_preview = 500
+            if sample_count <= max_preview:
+                indices = np.arange(sample_count)
+            else:
+                indices = np.linspace(0, sample_count - 1, max_preview, dtype=int)
 
-        # Build waveform preview points (up to 500 evenly spaced actual calculated samples)
-        max_preview = 500
-        if sample_count <= max_preview:
-            indices = np.arange(sample_count)
-        else:
-            indices = np.linspace(0, sample_count - 1, max_preview, dtype=int)
+            preview_points = [
+                {
+                    "time_ms": round(float(time_ms_arr[idx]), 4),
+                    "amplitude": round(float(samples[idx]), 6),
+                }
+                for idx in indices
+            ]
 
-        preview_points = [
-            {
-                "time_ms": round(float(time_ms_arr[idx]), 4),
-                "amplitude": round(float(samples[idx]), 6),
+            peak_amplitude = float(np.max(np.abs(samples))) if sample_count > 0 else 0.0
+
+            pattern_payload = {
+                "pattern_id": str(pattern_uuid),
+                "pattern_name": item.pattern_name,
+                "waveform": item.waveform,
+                "freq_hz": item.freq_hz,
+                "amp": item.amp,
+                "duration_ms": item.duration_ms,
+                "phase_rad": effective_phase,
+                "sample_rate": item.sample_rate,
+                "label": effective_label,
             }
-            for idx in indices
-        ]
+            GENERATED_PATTERNS_STORE[str(pattern_uuid)] = pattern_payload
 
-        peak_amplitude = float(np.max(np.abs(samples))) if sample_count > 0 else 0.0
-
-        pattern_payload: dict[str, Any] = {
-            "pattern_id": str(pattern_uuid),
-            "pattern_name": req.pattern_name,
-            "waveform": req.waveform,
-            "freq_hz": req.freq_hz,
-            "amp": req.amp,
-            "duration_ms": req.duration_ms,
-            "phase_rad": req.phase_rad,
-            "sample_rate": req.sample_rate,
-            "label": req.label,
-        }
-
-        return JSONResponse(
-            status_code=status.HTTP_200_OK,
-            content={
-                "status": True,
-                "message": "Signal generated successfully",
-                "data": {
+            results.append(
+                {
                     "pattern": pattern_payload,
                     "run": {
-                        "run_id": str(run_uuid),
                         "execution_status": "COMPLETED",
                         "sample_count": sample_count,
                         "executed_at": executed_at.replace(tzinfo=None).isoformat(timespec="seconds"),
                         "completed_at": completed_at.replace(tzinfo=None).isoformat(timespec="seconds"),
                     },
                     "waveform": {
-                        "type": req.waveform,
+                        "type": item.waveform,
                         "x_axis": "Time (ms)",
                         "y_axis": "Amplitude",
                         "points": preview_points,
@@ -562,7 +522,7 @@ def generate_signal_run(
                     "metrics": {
                         "peak_amplitude": round(peak_amplitude, 6),
                         "sample_count": sample_count,
-                        "duration_ms": req.duration_ms,
+                        "duration_ms": item.duration_ms,
                     },
                     "file": {
                         "format": "parquet",
@@ -570,14 +530,25 @@ def generate_signal_run(
                         "saved": False,
                         "file_size_bytes": file_size_bytes,
                     },
+                }
+            )
+
+        GENERATED_RUNS_STORE[str(run_uuid)] = [item["pattern"] for item in results]
+
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={
+                "status": True,
+                "message": "Signals generated successfully",
+                "data": {
+                    "run_id": str(run_uuid),
+                    "total_patterns": len(results),
+                    "results": results,
                 },
             },
         )
     except Exception as exc:
-        # run_rec.execution_status = "FAILED"
-        # run_rec.error_message = str(exc)
-        # run_rec.completed_at = datetime.now(timezone.utc)
-        # db.commit()
+
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={
@@ -606,6 +577,7 @@ def analyze_audio(audio: np.ndarray, sample_rate: int) -> dict[str, Any]:
     dominant_frequency = float(frequencies[dominant_index])
 
     return {
+        "pattern_id": str(uuid.uuid4()),
         "peak_amplitude": peak_amplitude,
         "rms": rms,
         "dominant_frequency": dominant_frequency,
@@ -664,6 +636,7 @@ def analyze_uploaded_audio(file: UploadFile = File(...)):
                 )
 
             analysis = analyze_audio(audio, sample_rate)
+            ANALYZED_AUDIO_STORE[analysis["pattern_id"]] = analysis
 
             return {
                 "success": True,
@@ -678,3 +651,98 @@ def analyze_uploaded_audio(file: UploadFile = File(...)):
             status_code=500,
             detail=str(error),
         )
+
+
+@app.post("/api/v1/patterns/match", tags=["3. Audio Analysis"], response_model=APIResponse)
+def match_audio_pattern(req: MatchPatternRequest) -> JSONResponse:
+    """Match an analyzed audio pattern_id against all patterns from a generate run_id."""
+    audio_data = ANALYZED_AUDIO_STORE.get(req.audio_pattern_id)
+    if not audio_data:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={
+                "status": False,
+                "message": f"Analyzed audio pattern_id '{req.audio_pattern_id}' not found",
+                "data": None,
+            },
+        )
+
+    candidates = GENERATED_RUNS_STORE.get(req.run_id)
+    if not candidates:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={
+                "status": False,
+                "message": f"Generated run_id '{req.run_id}' not found",
+                "data": None,
+            },
+        )
+
+    detected_freq = float(audio_data["dominant_frequency"])
+    best_match: dict[str, Any] | None = None
+    best_score = -1.0
+    best_dist = float("inf")
+    comparison: list[dict[str, Any]] = []
+
+    for pat in candidates:
+        target_freq = float(pat["freq_hz"])
+        dist = abs(detected_freq - target_freq)
+        in_tol = dist <= req.tol_hz
+        score = round(max(0.0, 1.0 - dist / req.tol_hz), 4) if in_tol else 0.0
+
+        comparison.append(
+            {
+                "pattern_id": pat["pattern_id"],
+                "pattern_name": pat["pattern_name"],
+                "target_frequency_hz": target_freq,
+                "distance_error_hz": round(dist, 4),
+                "match_score": score,
+                "within_tolerance": in_tol,
+            }
+        )
+
+        if in_tol and (score > best_score or (score == best_score and dist < best_dist)):
+            best_score = score
+            best_dist = dist
+            best_match = pat
+
+    if best_match is None:
+
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={
+                "status": True,
+                "message": "No matching pattern found within tolerance",
+                "data": {
+                    "matched": False,
+                    "audio_pattern_id": req.audio_pattern_id,
+                    "detected_frequency_hz": round(detected_freq, 4),
+                    "matched_pattern": None,
+                    "candidates": comparison,
+                },
+            },
+        )
+
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "status": True,
+            "message": "Pattern matched successfully",
+            "data": {
+                "matched": True,
+                "audio_pattern_id": req.audio_pattern_id,
+                "detected_frequency_hz": round(detected_freq, 4),
+                "distance_error_hz": round(best_dist, 4),
+                "match_score": best_score,
+                "matched_pattern": {
+                    "pattern_id": best_match["pattern_id"],
+                    "pattern_name": best_match["pattern_name"],
+                    "waveform": best_match["waveform"],
+                    "target_frequency_hz": best_match["freq_hz"],
+                    "amplitude": best_match["amp"],
+                    "label": best_match["label"],
+                },
+                "candidates": comparison,
+            },
+        },
+    )
