@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from db.models import AuthSession, DigitalSamplesStorage, PatternRecord, RunRecord, User
 from db.session import get_db, init_db
+from infinity.orb.decode import decode_orb_state
 from infinity.patterns.model import OscillationParams, Pattern, SafetyEnvelope
 from infinity.patterns.package import assemble
 from infinity.signal.bridge import SignalBridge
@@ -115,6 +116,7 @@ class MatchPatternRequest(BaseModel):
 # In-memory stores (while DB persistence is disabled)
 GENERATED_RUNS_STORE: dict[str, list[dict[str, Any]]] = {}
 GENERATED_PATTERNS_STORE: dict[str, dict[str, Any]] = {}
+GENERATED_PATTERN_SAMPLES: dict[str, np.ndarray] = {}
 ANALYZED_AUDIO_STORE: dict[str, dict[str, Any]] = {}
 
 
@@ -502,6 +504,7 @@ def generate_signal_run(
                 "label": effective_label,
             }
             GENERATED_PATTERNS_STORE[str(pattern_uuid)] = pattern_payload
+            GENERATED_PATTERN_SAMPLES[str(pattern_uuid)] = samples
 
             results.append(
                 {
@@ -653,6 +656,26 @@ def analyze_uploaded_audio(file: UploadFile = File(...)):
         )
 
 
+def _build_orb_state_payload(samples: np.ndarray, sr: int) -> dict[str, Any]:
+    """Compute OrbState metrics and cycles_k for a signal array."""
+    state = decode_orb_state(samples, sr=sr)
+    duration_s = len(samples) / float(sr) if sr > 0 else 0.0
+    cycles_k = {
+        str(round(k, 1)): int(round(k * duration_s))
+        for k in state.dominant_freqs.keys()
+    }
+    return {
+        "strength": round(state.field_strength, 3),
+        "dominant_freqs": {
+            str(round(k, 1)): round(v, 2)
+            for k, v in state.dominant_freqs.items()
+        },
+        "cycles_k": cycles_k,
+        "phase_coherence": round(state.phase_coherence, 3),
+        "stability": round(state.stability, 3),
+    }
+
+
 @app.post("/api/v1/patterns/match", tags=["3. Audio Analysis"], response_model=APIResponse)
 def match_audio_pattern(req: MatchPatternRequest) -> JSONResponse:
     """Match an analyzed audio pattern_id against all patterns from a generate run_id."""
@@ -723,6 +746,27 @@ def match_audio_pattern(req: MatchPatternRequest) -> JSONResponse:
             },
         )
 
+    # Compute OrbState for matched pattern and uploaded audio
+    matched_pid = best_match["pattern_id"]
+    pattern_samples = GENERATED_PATTERN_SAMPLES.get(matched_pid)
+    if pattern_samples is None:
+        # Fallback: re-render if needed
+        osc = OscillationParams(
+            freq_hz=float(best_match["freq_hz"]),
+            amp=float(best_match["amp"]),
+            phase_rad=float(best_match.get("phase_rad", 0.0)),
+            duration_ms=float(best_match["duration_ms"]),
+            waveform=best_match["waveform"],
+        )
+        env = SafetyEnvelope(max_amp=0.8, max_duration_ms=max(10000.0, float(best_match["duration_ms"])))
+        pkg = assemble(Pattern(matched_pid, osc), env, label=best_match["label"])
+        drive, _ = SignalBridge(env).package_to_drive(pkg, sr=int(best_match["sample_rate"]))
+        pattern_samples = drive.samples
+
+    pattern_orb_state = _build_orb_state_payload(pattern_samples, int(best_match["sample_rate"]))
+    audio_samples = np.asarray(audio_data["samples"], dtype=np.float64)
+    audio_orb_state = _build_orb_state_payload(audio_samples, int(audio_data["sample_rate"]))
+
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={
@@ -741,6 +785,8 @@ def match_audio_pattern(req: MatchPatternRequest) -> JSONResponse:
                     "target_frequency_hz": best_match["freq_hz"],
                     "amplitude": best_match["amp"],
                     "label": best_match["label"],
+                    "pattern_orb_state": pattern_orb_state,
+                    "audio_orb_state": audio_orb_state,
                 },
                 "candidates": comparison,
             },
