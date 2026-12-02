@@ -110,7 +110,7 @@ class GenerateRunsBatchRequest(BaseModel):
 class MatchPatternRequest(BaseModel):
     audio_pattern_id: str = Field(..., description="pattern_id returned by POST /api/audio/analyze")
     run_id: str = Field(..., description="run_id returned by POST /api/v1/runs/generate")
-    tol_hz: float = Field(default=10.0, gt=0, description="Frequency matching tolerance in Hz")
+    tol_hz: float = Field(default=100.0, gt=0, description="Frequency matching tolerance in Hz")
 
 
 # In-memory stores (while DB persistence is disabled)
